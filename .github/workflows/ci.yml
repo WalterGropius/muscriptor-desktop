@@ -9,13 +9,35 @@ permissions:
   contents: read
 
 jobs:
-  macos:
-    name: Build and test (macOS)
+  app:
+    name: Build and launch
     runs-on: macos-15
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Build MuScriptor.app
         run: ./build.sh
+      # The runner has neither a runtime nor models, so this is what a new user sees.
+      - name: Launch it
+        run: |
+          open MuScriptor.app
+          sleep 12
+          pgrep -x MuScriptor
+          screencapture -x first-launch.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: first-launch
+          path: first-launch.png
+
+  tests:
+    name: Tests
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
       - name: Unit tests
-        run: swift test
+        run: swift test --skip NetworkTests
+      - name: Install the runtime and download a model for real
+        run: swift test --filter NetworkTests
+        env:
+          MUSCRIPTOR_NETWORK_TESTS: "1"
