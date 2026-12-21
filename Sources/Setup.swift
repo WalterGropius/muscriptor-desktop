@@ -64,13 +64,21 @@ final class SetupModel: ObservableObject {
         checkAccess()
     }
 
-    /// Look again at what is on disk. Leaves running and failed steps alone.
+    /// Another path was entered in the settings.
+    func pathChanged() {
+        if runtime.progress == nil { runtime = .todo }
+        refresh()
+    }
+
+    /// The runtime in use is one the user installed.
+    var usesOwnRuntime: Bool { settings.muscriptorPath != ManagedRuntime.standard.muscriptor.path }
+
+    /// Look again at what is on disk. A failed install stays failed until it is retried, since its
+    /// files can be there without working.
     func refresh() {
-        if MuscriptorInstall(path: settings.muscriptorPath) != nil {
-            if runtime.progress == nil { runtime = .done }
-        } else if runtime == .done {
-            runtime = .todo
-        }
+        let installed = MuscriptorInstall(path: settings.muscriptorPath) != nil
+        if installed, runtime == .todo { runtime = .done }
+        if !installed, runtime == .done { runtime = .todo }
         for m in ModelSize.allCases {
             if cache.hasWeights(m) {
                 if step(m).progress == nil { models[m] = .done }
@@ -180,7 +188,8 @@ final class SetupModel: ObservableObject {
     private func downloadNext() {
         guard modelTask == nil, let m = ModelSize.allCases.first(where: { step($0) == .waiting }) else { return }
         guard let python = MuscriptorInstall(path: settings.muscriptorPath)?.python else {
-            models[m] = .failed(SetupFailure(.other, detail: "Install the MuScriptor runtime first."))
+            models[m] = .failed(SetupFailure(.other, detail: "Models can't be downloaded with this muscriptor install. "
+                                                 + "Install the app's own runtime in step 1."))
             return downloadNext()
         }
         setModel(m, .running(SetupProgress(fraction: nil, detail: "Connecting…")))
@@ -266,7 +275,11 @@ struct SetupView: View {
         SetupCard(number: 1, title: "MuScriptor runtime", done: setup.runtime == .done) {
             switch setup.runtime {
             case .done:
-                note("Installed.")
+                HStack {
+                    note(setup.usesOwnRuntime ? "Using your own install." : "Installed.")
+                    Spacer()
+                    Button(setup.usesOwnRuntime ? "Install the app's own" : "Reinstall") { setup.installRuntime() }.controlSize(.small)
+                }
             case .running(let p):
                 StepProgress(progress: p) { setup.cancelRuntime() }
             case .failed(let f):

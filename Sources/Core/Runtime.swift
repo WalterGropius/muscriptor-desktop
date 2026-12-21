@@ -66,7 +66,7 @@ struct ManagedRuntime {
     /// Newest Python that MuScriptor's dependencies support on Intel Macs as well.
     static let python = "3.12"
 
-    var installArguments: [String] { ["tool", "install", "--force", "--python", Self.python, Self.requirement] }
+    var installArguments: [String] { ["tool", "install", "--force", "--reinstall", "--python", Self.python, Self.requirement] }
 
     func environment(base: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
         var env = base
@@ -235,6 +235,8 @@ struct RuntimeInstaller {
             .run { line in log.update { $0 = $0.suffix(20) + [line] } }
         try Task.checkCancellation()
         guard status == 0, MuscriptorInstall(path: runtime.muscriptor.path)?.python != nil else {
+            // Or the next launch would take it for a working one.
+            try? FileManager.default.removeItem(at: runtime.muscriptor)
             throw SetupFailure(.other, detail: "MuScriptor was installed but doesn't start:\n" + log.value.suffix(4).joined(separator: "\n"))
         }
     }

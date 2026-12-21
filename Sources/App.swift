@@ -687,7 +687,7 @@ struct SettingsPane: View {
                 section("Advanced") {
                     Text("muscriptor executable").font(.system(size: 11)).foregroundColor(Theme.muted)
                     TextField("path", text: $s.muscriptorPath).font(.system(size: 10, design: .monospaced))
-                        .onChange(of: s.muscriptorPath) { _ in setup.refresh() }
+                        .onChange(of: s.muscriptorPath) { _ in setup.pathChanged() }
                     if setup.runtime != .done { hint("There is no working muscriptor at this path.") }
                     Button("Open setup…") { setup.show() }.controlSize(.small)
                     Button("Reset tweaks to defaults") { s.resetTweaks() }.controlSize(.small)
