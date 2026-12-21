@@ -31,7 +31,7 @@ borrowed from the official web UI.
 ## Requirements
 
 - macOS 14 Sonoma or newer, on Apple Silicon.
-- About 1 GB of free disk space for the runtime (3 GB while installing), plus the models:
+- About 1 GB of free disk space for the runtime (2 GB while installing), plus the models:
   small 0.4 GB, medium 1.2 GB, large 5.5 GB.
 - A free [Hugging Face](https://huggingface.co) account (the models are gated behind a
   license click-through).

@@ -28,10 +28,20 @@ jobs:
           sleep 12
           pgrep -x MuScriptor
           screencapture -x first-launch.png
+      - name: Play a MIDI file in the preview
+        run: |
+          python3 Tests/make-midi.py preview.mid
+          open -a "$PWD/MuScriptor.app" preview.mid
+          sleep 3
+          screencapture -x preview-opened.png
+          osascript -e 'tell application "System Events" to key code 49' || echo "::warning::Couldn't press Space"
+          for i in 1 2 3 4; do sleep 5; screencapture -x "preview-playing-$i.png"; done
+          pgrep -x MuScriptor
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: first-launch
-          path: first-launch.png
+          name: screenshots
+          path: "*.png"
 
   tests:
     name: Tests

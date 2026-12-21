@@ -197,7 +197,7 @@ struct RuntimeInstaller {
     var baseEnvironment = ProcessInfo.processInfo.environment
 
     /// Room for uv, Python, PyTorch and the rest, unpacked, with some air.
-    static let neededBytes: Int64 = 3_000_000_000
+    static let neededBytes: Int64 = 2_000_000_000
 
     /// Safe to call again after a failure or on top of an existing install.
     func install(progress: @escaping @Sendable (SetupProgress) -> Void) async throws {
