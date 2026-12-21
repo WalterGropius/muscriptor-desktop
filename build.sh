@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 APP=MuScriptor.app
 rm -rf "$APP" build && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" build
 swiftc -O -parse-as-library -swift-version 5 -target arm64-apple-macos14 \
-  Sources/*.swift -o "$APP/Contents/MacOS/MuScriptor"
+  Sources/*.swift Sources/Core/*.swift -o "$APP/Contents/MacOS/MuScriptor"
 # Icon
 "$APP/Contents/MacOS/MuScriptor" --render-icon build/icon.png
 mkdir -p build/AppIcon.iconset

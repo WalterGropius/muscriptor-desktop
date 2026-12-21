@@ -461,7 +461,6 @@ struct JobRow: View {
 struct PreviewPane: View {
     @EnvironmentObject var playback: MidiPlayback
     @EnvironmentObject var queue: QueueRunner
-    @State private var zoom: Double = 30
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -484,12 +483,12 @@ struct PreviewPane: View {
 
                 Legend(tracks: song.tracks).padding(.horizontal, 18).padding(.bottom, 10)
 
-                PianoRoll(song: song, playback: playback, zoom: $zoom)
+                PianoRoll(song: song, playback: playback)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.line))
                     .padding(.horizontal, 14)
 
-                Transport(duration: song.duration, zoom: $zoom)
+                Transport(duration: song.duration)
                     .padding(.horizontal, 18).padding(.vertical, 12)
             } else {
                 VStack(spacing: 10) {
@@ -535,7 +534,6 @@ struct Legend: View {
 struct Transport: View {
     @EnvironmentObject var playback: MidiPlayback
     let duration: Double
-    @Binding var zoom: Double
 
     var body: some View {
         HStack(spacing: 14) {
@@ -552,10 +550,11 @@ struct Transport: View {
                 Image(systemName: "backward.end.fill").font(.system(size: 12)).foregroundColor(Theme.muted)
             }.buttonStyle(.plain)
 
-            TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+            TimelineView(.periodic(from: .now, by: 0.25)) { frame in
+                let now = playback.position(at: frame.date)
                 HStack(spacing: 10) {
-                    Text(fmtClock(playback.currentTime)).font(.system(size: 11, design: .monospaced)).foregroundColor(Theme.muted)
-                    Scrubber(value: duration > 0 ? playback.currentTime / duration : 0) { playback.seek($0 * duration) }
+                    Text(fmtClock(now)).font(.system(size: 11, design: .monospaced)).foregroundColor(Theme.muted)
+                    Scrubber(value: duration > 0 ? now / duration : 0) { playback.seek($0 * duration) }
                         .frame(height: 14)
                     Text(fmtClock(duration)).font(.system(size: 11, design: .monospaced)).foregroundColor(Theme.faint)
                 }
@@ -563,7 +562,7 @@ struct Transport: View {
 
             HStack(spacing: 6) {
                 Image(systemName: "minus.magnifyingglass").font(.system(size: 11)).foregroundColor(Theme.faint)
-                Slider(value: Binding(get: { -zoom }, set: { zoom = -$0 }), in: -max(30, duration)...(-5))
+                Slider(value: Binding(get: { -playback.zoom }, set: { playback.zoom = -$0 }), in: -max(30, duration)...(-5))
                     .frame(width: 110).controlSize(.small).tint(Theme.accent)
                 Image(systemName: "plus.magnifyingglass").font(.system(size: 11)).foregroundColor(Theme.faint)
             }
