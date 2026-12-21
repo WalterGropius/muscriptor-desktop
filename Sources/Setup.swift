@@ -43,12 +43,11 @@ final class SetupModel: ObservableObject {
                 self?.modelTask?.task.cancel()
             }
         }
-        // Coming back from accepting a license in the browser.
+        // Coming back from accepting a license in the browser, or from changing something on disk.
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.showing else { return }
-                self.refresh()
-                self.checkAccess()
+                self?.refresh()
+                if self?.showing == true { self?.checkAccess() }
             }
         }
     }

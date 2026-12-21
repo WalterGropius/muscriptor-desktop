@@ -120,12 +120,12 @@ struct MainView: View {
         )
         .foregroundColor(Theme.content)
         .onDrop(of: [.fileURL], isTargeted: $dropping) { providers in
-            loadURLs(providers, done: open)
+            loadURLs(providers, done: accept)
             return true
         }
         .overlay(dropping ? DropOverlay() : nil)
         .onReceive(NotificationCenter.default.publisher(for: .openFiles)) { n in
-            if let urls = n.object as? [URL] { open(urls) }
+            if let urls = n.object as? [URL] { accept(urls) }
         }
         .onChange(of: queue.selection) { id in
             if let j = queue.jobs.first(where: { $0.id == id }), j.state == .done || j.state == .skipped {
@@ -134,7 +134,7 @@ struct MainView: View {
         }
     }
 
-    private func open(_ urls: [URL]) {
+    private func accept(_ urls: [URL]) {
         let midis = urls.filter { ["mid", "midi"].contains($0.pathExtension.lowercased()) }
         if let m = midis.first {
             playback.open(m)
