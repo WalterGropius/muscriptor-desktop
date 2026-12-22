@@ -2,3 +2,4 @@ MuScriptor.app/
 build/
 *.zip
 .DS_Store
+.build/

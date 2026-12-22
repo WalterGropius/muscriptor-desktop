@@ -30,11 +30,13 @@ final class Settings: ObservableObject {
     @Published var beamSize: Int { didSet { d.set(beamSize, forKey: "beamSize") } }
     @Published var cfgCoef: Double { didSet { d.set(cfgCoef, forKey: "cfgCoef") } }
 
-    /// Where `uv tool install muscriptor` (or Homebrew/pip) usually puts the CLI.
+    /// The runtime the app installed, or else where `uv tool install muscriptor` (or Homebrew/pip)
+    /// usually puts the CLI.
     static var defaultMuscriptor: String {
         let home = NSHomeDirectory()
-        let candidates = ["\(home)/.local/bin/muscriptor", "/opt/homebrew/bin/muscriptor", "/usr/local/bin/muscriptor"]
-        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) } ?? candidates[0]
+        let candidates = [ManagedRuntime.standard.muscriptor.path, "\(home)/.local/bin/muscriptor",
+                          "/opt/homebrew/bin/muscriptor", "/usr/local/bin/muscriptor"]
+        return candidates.first { MuscriptorInstall(path: $0) != nil } ?? candidates[0]
     }
 
     init() {
@@ -289,7 +291,7 @@ final class QueueRunner: ObservableObject {
     private func run(_ job: Job) {
         let exe = (settings.muscriptorPath as NSString).expandingTildeInPath
         guard FileManager.default.isExecutableFile(atPath: exe) else {
-            job.state = .failed("muscriptor not found at \(exe). Set its path in Settings.")
+            job.state = .failed("MuScriptor isn't installed. Open the setup (Settings → Advanced).")
             running = false
             finishBatch()
             return
@@ -302,6 +304,10 @@ final class QueueRunner: ObservableObject {
         var env = ProcessInfo.processInfo.environment
         env["PYTHONUNBUFFERED"] = "1"
         env["PATH"] = (env["PATH"] ?? "") + ":/opt/homebrew/bin:/usr/local/bin"
+        // Weights that aren't here yet get downloaded by the CLI, which needs the login for that.
+        if let model = ModelSize(rawValue: settings.model), !HubCache().hasWeights(model), let token = TokenStore.standard.read() {
+            env["HF_TOKEN"] = token
+        }
         p.environment = env
         let pipe = Pipe()
         p.standardOutput = pipe
@@ -332,8 +338,7 @@ final class QueueRunner: ObservableObject {
                     job.state = .done
                     job.chunksDone = job.chunksTotal
                 } else {
-                    let tail = job.log.suffix(4).joined(separator: "\n")
-                    job.state = .failed(tail.isEmpty ? "Exited with code \(proc.terminationStatus)" : tail)
+                    job.state = .failed(Self.explain(job.log, status: proc.terminationStatus))
                 }
                 self.current = nil
                 self.process = nil
@@ -354,6 +359,15 @@ final class QueueRunner: ObservableObject {
             next()
         }
         updateDock()
+    }
+
+    private static func explain(_ log: [String], status: Int32) -> String {
+        let failure = SetupFailure.classify(output: log.suffix(15).joined(separator: "\n"))
+        switch failure.kind {
+        case .signedOut, .badToken, .license: return "This model isn't downloaded yet. Get it in the setup (Settings → Model)."
+        case .offline, .disk: return failure.message
+        case .other: return log.isEmpty ? "Exited with code \(status)" : log.suffix(4).joined(separator: "\n")
+        }
     }
 
     private static let chunkRe = try! NSRegularExpression(pattern: #"audio:\s*([\d.]+)s\s*→\s*(\d+)\s*chunk"#)
@@ -398,12 +412,25 @@ final class DockProgress {
     static let shared = DockProgress()
     private let view = DockView()
     private var installed = false
+    private var queue: (fraction: Double?, remaining: Int) = (nil, 0)
+    private var setup: Double?
 
     func update(fraction: Double?, remaining: Int) {
+        queue = (fraction, remaining)
+        draw()
+    }
+
+    /// Progress of a runtime or model download. Shown while no songs are being transcribed.
+    func update(setup fraction: Double?) {
+        setup = fraction
+        draw()
+    }
+
+    private func draw() {
         let tile = NSApp.dockTile
         if !installed { tile.contentView = view; installed = true }
-        view.fraction = fraction
-        tile.badgeLabel = (fraction != nil && remaining > 0) ? "\(remaining)" : nil
+        view.fraction = queue.fraction ?? setup
+        tile.badgeLabel = (queue.fraction != nil && queue.remaining > 0) ? "\(queue.remaining)" : nil
         tile.display()
     }
 }

@@ -90,24 +90,30 @@ struct MidiSong {
 final class MidiPlayback: ObservableObject {
     @Published var song: MidiSong?
     @Published var url: URL?
-    @Published var playing = false
+    @Published private(set) var playing = false
     @Published var error: String?
+    /// Seconds visible in the piano roll.
+    @Published var zoom: Double = 30 { didSet { transport.zoom = zoom } }
+    /// Playhead and scroll position. Not published: while playing, the views read it every frame.
+    private var transport = RollTransport(zoom: 30)
     private var player: AVMIDIPlayer?
     private var sync: Timer?
 
     init() {
-        // The player is the source of truth for play state; keep the UI in step with it.
-        sync = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            let p = self.player?.isPlaying ?? false
-            if p != self.playing { self.playing = p }
-        }
+        // Playhead and play state follow the user's actions; this corrects them against the player,
+        // which also is what notices the end of the song.
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in self?.syncWithPlayer() }
+        RunLoop.main.add(timer, forMode: .common)
+        sync = timer
     }
 
     private static let soundBank: URL? = {
         let p = "/System/Library/Components/CoreAudio.component/Contents/Resources/gs_instruments.dls"
         return FileManager.default.fileExists(atPath: p) ? URL(fileURLWithPath: p) : nil
     }()
+
+    /// The clock everything here runs on. Matches the dates `TimelineView` hands out.
+    private var now: Double { Date().timeIntervalSinceReferenceDate }
 
     func open(_ u: URL) {
         if u == url, song != nil { return }
@@ -118,37 +124,74 @@ final class MidiPlayback: ObservableObject {
         if song == nil { error = "Couldn't read this MIDI file." }
         player = try? AVMIDIPlayer(contentsOf: u, soundBankURL: Self.soundBank)
         player?.prepareToPlay()
+        transport = RollTransport(songDuration: song?.duration ?? 0, playerDuration: player?.duration ?? 0, zoom: zoom)
     }
 
-    var currentTime: Double { player?.currentPosition ?? 0 }
+    // What to draw at a given moment ------------------------------------------
 
-    func toggle() { (player?.isPlaying ?? false) ? pause() : play() }
+    func position(at date: Date) -> Double { transport.position(at: date.timeIntervalSinceReferenceDate) }
+    func windowStart(at date: Date) -> Double { transport.windowStart(at: date.timeIntervalSinceReferenceDate) }
+    var span: Double { transport.span }
+
+    // Control -----------------------------------------------------------------
+
+    func toggle() { playing ? pause() : play() }
 
     func play() {
         guard let p = player else { return }
-        if p.currentPosition >= p.duration - 0.05 { p.currentPosition = 0 }
+        start(p, from: transport.atEnd(at: now) ? 0 : p.currentPosition)
+    }
+
+    private func start(_ p: AVMIDIPlayer, from position: Double) {
+        p.currentPosition = position
         p.play(nil)
+        transport.play(from: position, at: now)
         playing = true
     }
 
     func pause() {
         player?.stop()
+        transport.pause(at: now)
+        // Resume from exactly where the playhead stands.
+        player?.currentPosition = transport.position(at: now)
         playing = false
     }
 
     func stop() {
         player?.stop()
         player?.currentPosition = 0
+        transport.moveTo(0, at: now)
         playing = false
     }
 
     func seek(_ t: Double) {
         guard let p = player else { return }
-        let was = playing
-        if was { p.stop() }
-        p.currentPosition = max(0, min(t, p.duration))
-        if was { play() }
+        let target = max(0, min(t, p.duration))
+        if playing {
+            p.stop()
+            start(p, from: target)
+        } else {
+            p.currentPosition = target
+            transport.moveTo(target, at: now)
+        }
         objectWillChange.send()
+    }
+
+    func pan(to start: Double) {
+        objectWillChange.send()
+        transport.pan(to: start)
+    }
+
+    func endPan() {
+        objectWillChange.send()
+        transport.endPan(at: now)
+    }
+
+    private func syncWithPlayer() {
+        guard playing, let p = player else { return }
+        if transport.sync(playerPosition: p.currentPosition, playerIsPlaying: p.isPlaying, at: now) {
+            playing = false
+        }
     }
 }
 
@@ -157,18 +200,17 @@ final class MidiPlayback: ObservableObject {
 struct PianoRoll: View {
     let song: MidiSong
     @ObservedObject var playback: MidiPlayback
-    @Binding var zoom: Double  // seconds visible
-    @State private var viewStart: Double = 0
     @State private var dragAnchor: Double?
 
     private let keyW: CGFloat = 34
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 60, paused: !playback.playing)) { _ in
+        // No minimum interval: run at whatever rate the display does.
+        TimelineView(.animation(paused: !playback.playing)) { frame in
             GeometryReader { geo in
-                let now = playback.currentTime
-                let span = min(zoom, max(song.duration, 1))
-                let start = followedStart(now: now, span: span)
+                let now = playback.position(at: frame.date)
+                let span = playback.span
+                let start = playback.windowStart(at: frame.date)
                 Canvas { ctx, size in
                     draw(ctx: ctx, size: size, start: start, span: span, now: now)
                 }
@@ -179,7 +221,7 @@ struct PianoRoll: View {
                             let w = geo.size.width - keyW
                             if abs(g.translation.width) > 3 {
                                 if dragAnchor == nil { dragAnchor = start }
-                                viewStart = clampStart(dragAnchor! - Double(g.translation.width / w) * span, span: span)
+                                playback.pan(to: dragAnchor! - Double(g.translation.width / w) * span)
                             }
                         }
                         .onEnded { g in
@@ -187,28 +229,14 @@ struct PianoRoll: View {
                                 let w = geo.size.width - keyW
                                 let x = Double(max(0, g.location.x - keyW) / w)
                                 playback.seek(start + x * span)
-                                viewStart = start
+                            } else {
+                                playback.endPan()
                             }
                             dragAnchor = nil
                         }
                 )
             }
         }
-        .onChange(of: playback.url) { _ in viewStart = 0 }
-    }
-
-    private func clampStart(_ s: Double, span: Double) -> Double {
-        max(0, min(s, max(0, song.duration - span)))
-    }
-
-    private func followedStart(now: Double, span: Double) -> Double {
-        guard playback.playing, dragAnchor == nil else { return clampStart(viewStart, span: span) }
-        // Keep the playhead in view: page along when it nears the right edge.
-        var s = viewStart
-        if now < s || now > s + span * 0.85 { s = now - span * 0.15 }
-        s = clampStart(s, span: span)
-        if s != viewStart { DispatchQueue.main.async { viewStart = s } }
-        return s
     }
 
     private func draw(ctx: GraphicsContext, size: CGSize, start: Double, span: Double, now: Double) {
@@ -243,19 +271,28 @@ struct PianoRoll: View {
             t += step
         }
 
-        // Notes.
-        let colors = Dictionary(uniqueKeysWithValues: song.tracks.map { ($0.id, $0.color) })
+        // Notes, one path per track: a fill per note is too slow for 120 frames a second.
         let minW: CGFloat = 1.5
+        var paths: [Int: Path] = [:]
+        var sounding = Path()
         for n in song.notes {
             if n.end < start { continue }
             if n.start > start + span { break }
             let nx = max(keyW, x(n.start))
             let nw = max(minW, x(n.end) - nx)
             let r = CGRect(x: nx, y: y(n.pitch) + 0.5, width: nw, height: max(1.5, rowH - 1))
-            let active = n.start <= now && now < n.end && playback.playing
-            let c = colors[n.track] ?? .white
-            ctx.fill(Path(roundedRect: r, cornerRadius: min(2, rowH / 3)), with: .color(active ? .white : c.opacity(0.9)))
+            let corner = min(2, rowH / 3)
+            let shape = CGSize(width: corner, height: corner)
+            if n.start <= now && now < n.end && playback.playing {
+                sounding.addRoundedRect(in: r, cornerSize: shape)
+            } else {
+                paths[n.track, default: Path()].addRoundedRect(in: r, cornerSize: shape)
+            }
         }
+        for t in song.tracks {
+            if let p = paths[t.id] { ctx.fill(p, with: .color(t.color.opacity(0.9))) }
+        }
+        ctx.fill(sounding, with: .color(.white))
 
         // Keyboard.
         for p in lo...hi {

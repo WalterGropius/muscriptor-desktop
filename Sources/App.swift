@@ -37,6 +37,7 @@ struct MuScriptorDeskApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var settings: Settings
     @StateObject private var queue: QueueRunner
+    @StateObject private var setup: SetupModel
     @StateObject private var playback = MidiPlayback()
 
     init() {
@@ -47,6 +48,7 @@ struct MuScriptorDeskApp: App {
         let s = Settings()
         _settings = StateObject(wrappedValue: s)
         _queue = StateObject(wrappedValue: QueueRunner(settings: s))
+        _setup = StateObject(wrappedValue: SetupModel(settings: s))
     }
 
     var body: some Scene {
@@ -55,6 +57,7 @@ struct MuScriptorDeskApp: App {
                 .environmentObject(settings)
                 .environmentObject(queue)
                 .environmentObject(playback)
+                .environmentObject(setup)
                 .frame(minWidth: 1000, minHeight: 640)
                 .preferredColorScheme(.dark)
         }
@@ -82,6 +85,7 @@ struct MainView: View {
     @EnvironmentObject var settings: Settings
     @EnvironmentObject var queue: QueueRunner
     @EnvironmentObject var playback: MidiPlayback
+    @EnvironmentObject var setup: SetupModel
     @State private var showSettings = true
     @State private var dropping = false
 
@@ -90,10 +94,14 @@ struct MainView: View {
             Header(showSettings: $showSettings)
             Divider().overlay(Theme.line)
             HStack(spacing: 0) {
-                QueuePane()
-                    .frame(width: 330)
-                Divider().overlay(Theme.line)
-                PreviewPane()
+                if setup.showing {
+                    SetupView()
+                } else {
+                    QueuePane()
+                        .frame(width: 330)
+                    Divider().overlay(Theme.line)
+                    PreviewPane()
+                }
                 if showSettings {
                     Divider().overlay(Theme.line)
                     SettingsPane()
@@ -112,25 +120,27 @@ struct MainView: View {
         )
         .foregroundColor(Theme.content)
         .onDrop(of: [.fileURL], isTargeted: $dropping) { providers in
-            loadURLs(providers) { urls in
-                let midis = urls.filter { ["mid", "midi"].contains($0.pathExtension.lowercased()) }
-                if let m = midis.first { playback.open(m) }
-                queue.add(urls: urls.filter { !midis.contains($0) })
-            }
+            loadURLs(providers, done: accept)
             return true
         }
         .overlay(dropping ? DropOverlay() : nil)
         .onReceive(NotificationCenter.default.publisher(for: .openFiles)) { n in
-            guard let urls = n.object as? [URL] else { return }
-            let midis = urls.filter { ["mid", "midi"].contains($0.pathExtension.lowercased()) }
-            if let m = midis.first { playback.open(m) }
-            queue.add(urls: urls.filter { !midis.contains($0) })
+            if let urls = n.object as? [URL] { accept(urls) }
         }
         .onChange(of: queue.selection) { id in
             if let j = queue.jobs.first(where: { $0.id == id }), j.state == .done || j.state == .skipped {
                 playback.open(j.output)
             }
         }
+    }
+
+    private func accept(_ urls: [URL]) {
+        let midis = urls.filter { ["mid", "midi"].contains($0.pathExtension.lowercased()) }
+        if let m = midis.first {
+            playback.open(m)
+            setup.showing = false  // the preview works without any setup
+        }
+        queue.add(urls: urls.filter { !midis.contains($0) })
     }
 }
 
@@ -461,7 +471,6 @@ struct JobRow: View {
 struct PreviewPane: View {
     @EnvironmentObject var playback: MidiPlayback
     @EnvironmentObject var queue: QueueRunner
-    @State private var zoom: Double = 30
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -484,12 +493,12 @@ struct PreviewPane: View {
 
                 Legend(tracks: song.tracks).padding(.horizontal, 18).padding(.bottom, 10)
 
-                PianoRoll(song: song, playback: playback, zoom: $zoom)
+                PianoRoll(song: song, playback: playback)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.line))
                     .padding(.horizontal, 14)
 
-                Transport(duration: song.duration, zoom: $zoom)
+                Transport(duration: song.duration)
                     .padding(.horizontal, 18).padding(.vertical, 12)
             } else {
                 VStack(spacing: 10) {
@@ -535,7 +544,6 @@ struct Legend: View {
 struct Transport: View {
     @EnvironmentObject var playback: MidiPlayback
     let duration: Double
-    @Binding var zoom: Double
 
     var body: some View {
         HStack(spacing: 14) {
@@ -552,10 +560,11 @@ struct Transport: View {
                 Image(systemName: "backward.end.fill").font(.system(size: 12)).foregroundColor(Theme.muted)
             }.buttonStyle(.plain)
 
-            TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+            TimelineView(.periodic(from: .now, by: 0.25)) { frame in
+                let now = playback.position(at: frame.date)
                 HStack(spacing: 10) {
-                    Text(fmtClock(playback.currentTime)).font(.system(size: 11, design: .monospaced)).foregroundColor(Theme.muted)
-                    Scrubber(value: duration > 0 ? playback.currentTime / duration : 0) { playback.seek($0 * duration) }
+                    Text(fmtClock(now)).font(.system(size: 11, design: .monospaced)).foregroundColor(Theme.muted)
+                    Scrubber(value: duration > 0 ? now / duration : 0) { playback.seek($0 * duration) }
                         .frame(height: 14)
                     Text(fmtClock(duration)).font(.system(size: 11, design: .monospaced)).foregroundColor(Theme.faint)
                 }
@@ -563,7 +572,7 @@ struct Transport: View {
 
             HStack(spacing: 6) {
                 Image(systemName: "minus.magnifyingglass").font(.system(size: 11)).foregroundColor(Theme.faint)
-                Slider(value: Binding(get: { -zoom }, set: { zoom = -$0 }), in: -max(30, duration)...(-5))
+                Slider(value: Binding(get: { -playback.zoom }, set: { playback.zoom = -$0 }), in: -max(30, duration)...(-5))
                     .frame(width: 110).controlSize(.small).tint(Theme.accent)
                 Image(systemName: "plus.magnifyingglass").font(.system(size: 11)).foregroundColor(Theme.faint)
             }
@@ -591,6 +600,7 @@ struct Scrubber: View {
 
 struct SettingsPane: View {
     @EnvironmentObject var s: Settings
+    @EnvironmentObject var setup: SetupModel
     @State private var showInstruments = false
 
     var body: some View {
@@ -617,6 +627,7 @@ struct SettingsPane: View {
                     Picker("Size", selection: $s.model) {
                         Text("Small").tag("small"); Text("Medium").tag("medium"); Text("Large").tag("large")
                     }.pickerStyle(.segmented)
+                    modelStatus
                     Picker("Device", selection: $s.device) {
                         Text("Auto").tag("auto"); Text("Apple GPU").tag("mps"); Text("CPU").tag("cpu")
                     }
@@ -676,6 +687,9 @@ struct SettingsPane: View {
                 section("Advanced") {
                     Text("muscriptor executable").font(.system(size: 11)).foregroundColor(Theme.muted)
                     TextField("path", text: $s.muscriptorPath).font(.system(size: 10, design: .monospaced))
+                        .onChange(of: s.muscriptorPath) { _ in setup.pathChanged() }
+                    if setup.runtime != .done { hint("There is no working muscriptor at this path.") }
+                    Button("Open setup…") { setup.show() }.controlSize(.small)
                     Button("Reset tweaks to defaults") { s.resetTweaks() }.controlSize(.small)
                 }
             }
@@ -683,6 +697,20 @@ struct SettingsPane: View {
         }
         .font(.system(size: 12))
         .background(Theme.surface.opacity(0.5))
+    }
+
+    @ViewBuilder var modelStatus: some View {
+        if let m = ModelSize(rawValue: s.model), setup.step(m) != .done {
+            HStack {
+                if let p = setup.step(m).progress {
+                    hint(p.fraction.map { "Downloading, \(Int($0 * 100))%" } ?? "Downloading…")
+                } else {
+                    hint("\(m.name) isn't downloaded yet.")
+                }
+                Spacer()
+                Button("Get it…") { setup.show() }.controlSize(.small)
+            }
+        }
     }
 
     func section<C: View>(_ title: String, @ViewBuilder _ c: () -> C) -> some View {
